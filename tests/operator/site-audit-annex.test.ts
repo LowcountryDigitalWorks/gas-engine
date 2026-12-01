@@ -9,6 +9,7 @@ import {
 import { renderCustomerServiceReportHtml } from '../../src/operator/customer-report-html.js';
 import type { CustomerServiceReport } from '../../src/operator/customer-report.js';
 import {
+  adaptWqtNormalizedEvidence,
   WqtAdapterError,
   type WqtAdapterConfig,
 } from '../../src/adapters/wqt.js';
@@ -362,4 +363,70 @@ test('available WQT source has no invented limitation and report can omit option
   assert.match(html, /Trusted limitation/);
   assert.match(html, /not supplied/);
   assert.equal(renderCustomerServiceReportHtml(report), renderCustomerServiceReportHtml(report, undefined));
+});
+
+test('valid supplementary characters at the display excerpt boundary remain canonical', () => {
+  const value = fixture();
+  const boundary = 'x'.repeat(239) + '😀' + ' tail';
+  const expected = 'x'.repeat(239) + '…';
+  const redirects = value.sources.siteone.observations.find((item: any) => item.code === 'redirects');
+  const audit = value.sources.lighthouse.observations.find((item: any) => item.code === 'first-contentful-paint');
+  redirects.message = boundary;
+  redirects.facts.push({ id: 'synthetic-text', valueType: 'text', value: boundary });
+  audit.title = boundary;
+  audit.displayValue = boundary;
+  refold(value);
+  const input = bytes(value);
+  const accepted = adaptWqtNormalizedEvidence(input, config);
+  const annex = composeSiteAuditAnnex(report, input, config, select);
+  assert.equal(annex.inputSha256, accepted.inputSha256);
+  assert.equal(annex.selected[0]!.sourceText, expected);
+  assert.equal(annex.selected[0]!.sourceFacts.find((fact) => fact.id === 'synthetic-text')!.value, expected);
+  assert.equal(annex.selected[1]!.sourceText, expected);
+  assert.equal(annex.selected[1]!.sourceDisplay, expected);
+  assert.deepEqual(composeSiteAuditAnnex(report, input, config, select), annex);
+  assert.match(renderCustomerServiceReportHtml(report, annex), /…/);
+});
+test('same-code accepted SiteOne variants require an unambiguous human selection in either order', () => {
+  for (const reversed of [false, true]) {
+    const value = fixture();
+    const first = value.sources.siteone.observations.find((item: any) => item.code === 'redirects');
+    const variant = { ...structuredClone(first), message: first.message + ' distinct synthetic variant' };
+    value.sources.siteone.observations.push(variant);
+    if (reversed) value.sources.siteone.observations.reverse();
+    refold(value);
+    const input = bytes(value);
+    assert.doesNotThrow(() => adaptWqtNormalizedEvidence(input, config));
+    assert.throws(() => composeSiteAuditAnnex(report, input, config, select), /selection is ambiguous/);
+    const unique = composeSiteAuditAnnex(report, input, config, [select[1]!]);
+    assert.equal(unique.selected[0]!.code, 'first-contentful-paint');
+  }
+});
+
+test('excerpt controls preserve full characters and trusted reason semantics', () => {
+  const auditSelection = [select[1]!];
+  for (const [input, expected] of [
+    ['A'.repeat(240), 'A'.repeat(240)],
+    ['A'.repeat(238) + '😀', 'A'.repeat(238) + '😀'],
+    ['A'.repeat(238) + '😀Z', 'A'.repeat(238) + '😀…'],
+    ['A'.repeat(241), 'A'.repeat(240) + '…'],
+  ]) {
+    const value = fixture();
+    value.sources.lighthouse.observations.find((item: any) => item.code === 'first-contentful-paint').title = input;
+    refold(value);
+    const payload = bytes(value);
+    assert.doesNotThrow(() => adaptWqtNormalizedEvidence(payload, config));
+    assert.equal(composeSiteAuditAnnex(report, payload, config, auditSelection).selected[0]!.sourceText, expected);
+  }
+  const reason = 'A'.repeat(239) + '😀Z';
+  const scopedConfig: WqtAdapterConfig = {
+    ...config, availability: { ...config.availability, lighthouse: { state: 'unavailable', reason } },
+  };
+  const payload = bytes(fixture());
+  assert.doesNotThrow(() => adaptWqtNormalizedEvidence(payload, scopedConfig));
+  const annex = composeSiteAuditAnnex(report, payload, scopedConfig, [select[0]!]);
+  assert.equal(annex.sources[1]!.limitation, 'A'.repeat(239) + '…');
+  assert.equal(annex.sources[1]!.observationCount, null);
+  assert.throws(() => composeSiteAuditAnnex(report, Buffer.from('not-json'), config, select),
+    (error: unknown) => error instanceof WqtAdapterError);
 });
