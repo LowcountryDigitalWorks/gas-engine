@@ -91,7 +91,12 @@ function excerpt(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
   // Bound provider-controlled display text; whitespace folding is presentation only.
   const compact = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  return compact.length > MAX_EXCERPT ? compact.slice(0, MAX_EXCERPT) + '…' : compact || null;
+  if (compact.length <= MAX_EXCERPT) return compact || null;
+  let end = MAX_EXCERPT;
+  const before = compact.charCodeAt(end - 1);
+  const after = compact.charCodeAt(end);
+  if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end--;
+  return compact.slice(0, end) + '…';
 }
 
 function validateSelections(value: readonly SiteAuditSelection[]): void {
@@ -166,9 +171,11 @@ export function composeSiteAuditAnnex(
     if (trustedConfig.availability[selection.provider].state !== 'available') {
       throw new Error('Site audit annex cannot select from an unavailable WQT source.');
     }
-    const observation = artifact.sources[selection.provider].observations
-      .find((candidate) => candidate.code === selection.code);
-    if (observation === undefined) throw new Error('Site audit annex selection was not found in accepted WQT evidence.');
+    const matches = artifact.sources[selection.provider].observations
+      .filter((candidate) => candidate.code === selection.code);
+    if (matches.length === 0) throw new Error('Site audit annex selection was not found in accepted WQT evidence.');
+    if (matches.length !== 1) throw new Error('Site audit annex selection is ambiguous in accepted WQT evidence.');
+    const observation = matches[0]!;
     const scored = selection.provider === 'lighthouse'
       && (observation.scoreDisplayMode === 'binary' || observation.scoreDisplayMode === 'numeric');
     const sourceScore = scored && typeof observation.score === 'number'
