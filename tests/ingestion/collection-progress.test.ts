@@ -6,7 +6,7 @@ import { describeCollectionProgress, parseProgressInput, parseProgressOutput } f
 import { createCollectionProgressService, ProgressError } from '../../src/service/collection-progress.js';
 import { createCollectionProgressHandler } from '../../src/service/http.js';
 import { createIngestionService } from '../../src/ingestion/service.js';
-import { hashCanonicalJson } from '../../src/lib/canonical-json.js';
+import { canonicalJson, hashCanonicalJson } from '../../src/lib/canonical-json.js';
 import { LocalEvidenceRepository } from '../../src/persistence/sqlite.js';
 import { alpha, beta, batch, partedBatches, repository, sourceContext, temporaryDatabase } from '../persistence/helpers.js';
 import { content, principal, synthetic } from './helpers.js';
@@ -89,6 +89,7 @@ test('HTTP bounded errors, strict selectors, method, auth and abort', async (t) 
 test('descriptor generation deterministic, fresh and runtime rejects corrupt count relationships', () => {
   const a = describeCollectionProgress(), b = describeCollectionProgress();
   assert.deepEqual(a, b);
+  assert.equal(canonicalJson(a), canonicalJson(b));
   assert.equal(a.openapi.operation.operationId, a.mcp.name);
   assert.notEqual(a.policyDigest, a.schemaDigest);
   a.mcp.description = 'changed';
@@ -415,7 +416,16 @@ test('generated machine descriptors and runtime scalar bounds agree on exact fie
   assert.deepEqual([...output.required!].sort(), resultNames);
   assert.deepEqual(Object.keys(output.properties!).sort(), resultNames);
   assert.deepEqual(d.openapi.operation.parameters.map((p) => p.name).sort(), names);
-  assert.deepEqual(d.openapi.operation.responses['200'].content['application/json'].schema, output);
+  const openapiOutput = d.openapi.operation.responses['200'].content['application/json'].schema as Shape;
+  const fresh = describeCollectionProgress();
+  assert.deepEqual(openapiOutput, output);
+  assert.equal(canonicalJson(openapiOutput), canonicalJson(output));
+  assert.notEqual(openapiOutput.properties, output.properties);
+  assert.notEqual(openapiOutput.properties!.complete, output.properties!.complete);
+  assert.notEqual((fresh.mcp.inputSchema as Shape).properties!.collectionId, input.properties!.collectionId);
+  assert.notEqual((fresh.mcp.outputSchema as Shape).properties!.complete, output.properties!.complete);
+  assert.notEqual(d.openapi.operation.parameters[0]!.schema, d.openapi.operation.parameters[1]!.schema);
+  assert.notEqual(d.openapi.operation.parameters[0]!.schema, fresh.openapi.operation.parameters[0]!.schema);
   for (const p of d.openapi.operation.parameters) {
     assert.equal(p.required, true);
     assert.equal(p.in, p.name === 'collectionId' ? 'path' : 'query');

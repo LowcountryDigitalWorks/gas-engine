@@ -34,9 +34,10 @@ export function parseProgressOutput(value: unknown): ProgressOutput {
 
 /** Fresh projections; machine schema bounds do not replace runtime cross-field checks. */
 export function describeCollectionProgress() {
-  const inputSchema = z.toJSONSchema(input, { target: 'draft-2020-12' });
-  const outputSchema = z.toJSONSchema(output, { target: 'draft-2020-12' });
-  const parameterSchema = z.toJSONSchema(identifier, { target: 'draft-2020-12' });
+  // Strip generator-only metadata at the trusted schema projection boundary.
+  const inputSchema = structuredClone(z.toJSONSchema(input, { target: 'draft-2020-12' }));
+  const outputSchema = structuredClone(z.toJSONSchema(output, { target: 'draft-2020-12' }));
+  const parameterSchema = structuredClone(z.toJSONSchema(identifier, { target: 'draft-2020-12' }));
   const policy = {
     revision: 1, operation: progressOperation, authorization: 'exact_explicit_read_grant',
     tenant: 'authenticated_principal_only', deniedOrAbsent: 404,
