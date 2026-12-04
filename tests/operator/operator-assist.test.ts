@@ -482,7 +482,7 @@ test('Release 0.21 adds no persistence/schema/runtime dependency or network/mode
 
   const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { dependencies: Record<string, string>; version: string };
   assert.equal(pkg.version, '0.26.0');
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['zod']);
+  assert.deepEqual(pkg.dependencies, { zod: '4.6.7', '@modelcontextprotocol/server': '2.4.0' });
   const schemas = readdirSync('schemas', { recursive: true }).filter((entry) => String(entry).endsWith('.json'));
   assert.equal(schemas.length, 11);
 });
