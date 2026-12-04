@@ -15,6 +15,9 @@ test('fresh SQLite persists same-tenant metadata and validated evidence with an 
   assert.deepEqual(await repo.getTenant(alpha), { id: 'tenant-alpha' });
   assert.deepEqual(await repo.persistCollection(alpha, value), { collectionId: value.collection.id, replayed: false, complete: true });
   assert.deepEqual(await repo.getCollection(alpha, value.collection.id), value.collection);
+  const selector = { ...sourceContext(value), collectionId: value.collection.id };
+  assert.deepEqual(await repo.getScopedCollectionProgress(alpha, selector), await repo.getCollectionProgress(alpha, value.collection.id));
+  assert.equal(await repo.getScopedCollectionProgress(alpha, { ...selector, providerConnectionId: 'wrong-connection' }), null);
   assert.deepEqual(await repo.getSource(alpha, value.sources[0]!.id), { ...value.sources[0], collectionId: value.collection.id });
   assert.deepEqual(await repo.getObservation(alpha, value.observations[0]!.record.id), value.observations[0]!.record);
   assert.equal(await repo.setSiteLabel(alpha, 'site-alpha', 'Synthetic revised label'), true);
@@ -40,6 +43,7 @@ test('every tenant-owned public method rejects absent, forged, cloned and proxie
     getObservation: [value.observations[0]!.record.id], listObservations: [{}], getObservations: [[value.observations[0]!.record.id]],
     getObservationEvidence: [value.observations[0]!.record.id], deleteCollection: [value.collection.id],
     getCollectionProgress: [value.collection.id], getCollectionSnapshot: [value.collection.id],
+    getScopedCollectionProgress: [{ ...sourceContext(value), collectionId: value.collection.id }],
   };
   assert.deepEqual(Object.getOwnPropertyNames(LocalEvidenceRepository.prototype).filter((key) => !['constructor', 'close'].includes(key)).sort(), Object.keys(calls).sort());
   const methods = repo as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;

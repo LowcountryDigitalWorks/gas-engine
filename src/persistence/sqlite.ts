@@ -8,7 +8,7 @@ import { IdempotencyConflictError, PartSequenceConflictError } from './errors.js
 import { migrateLocalDatabase, STORAGE_BOUNDS } from './migrations.js';
 import type {
   CollectionBatch, CollectionEvidenceSnapshot, CollectionProgress, Connection, Evidence, EvidenceRepository,
-  ObservationFilter, PersistResult, Scope, Site, SourceContext, StoredSource,
+  ObservationFilter, PersistResult, Scope, ScopedCollectionProgressReader, Site, SourceContext, StoredSource,
 } from './repository.js';
 import { requireTenantContext, type TenantContext } from './tenant-context.js';
 
@@ -75,7 +75,7 @@ function checkObservation(collection: Contract<'collection'>, source: Contract<'
 }
 
 /** Local adapter only. The path is trusted administrative configuration. */
-export class LocalEvidenceRepository implements EvidenceRepository {
+export class LocalEvidenceRepository implements EvidenceRepository, ScopedCollectionProgressReader {
   readonly #db: DatabaseSync;
 
   constructor(path: string = ':memory:') {
@@ -101,8 +101,8 @@ export class LocalEvidenceRepository implements EvidenceRepository {
   #write<T>(work: () => T): T { return this.#transaction('BEGIN IMMEDIATE', work); }
   /**
    * Multi-statement reads take a deferred transaction: the snapshot stays consistent
-   * for the whole read, but an evidence read never acquires write-intent locking and
-   * so never serializes an independent writer on the same file.
+   * for the whole read without acquiring write intent. In rollback-journal mode an
+   * active reader can still block an independent writer's commit; WAL differs.
    */
   #read<T>(work: () => T): T { return this.#transaction('BEGIN DEFERRED', work); }
 
@@ -248,6 +248,45 @@ export class LocalEvidenceRepository implements EvidenceRepository {
     const id = identifier.parse(input);
     return this.#read(() => this.#db.prepare('SELECT 1 AS present FROM collections WHERE tenant_id = ? AND id = ?').get(tenant, id)
       ? this.#progress(tenant, id) : null);
+  }
+  async getScopedCollectionProgress(context: TenantContext, input: SourceContext & { collectionId: string }): Promise<CollectionProgress | null> {
+    const tenant = requireTenantContext(context);
+    canonicalJson(input);
+    const selector = sourceContextSchema.extend({ collectionId: identifier }).parse(input);
+    owned(tenant, selector.scope);
+    return this.#read(() => {
+      const row = this.#db.prepare(`SELECT * FROM collections WHERE tenant_id = ? AND id = ? AND site_id = ?
+        AND scope_revision_id = ? AND provider_id = ? AND connection_id = ?`)
+        .get(tenant, selector.collectionId, selector.scope.siteId, selector.scope.siteScopeRevisionId,
+          selector.providerId, selector.providerConnectionId);
+      if (row === undefined) return null;
+      const collection = decode('collection', row);
+      const progress = this.#progress(tenant, collection.id);
+      invariant(progress.receivedCount === collection.completeness.receivedCount
+        && progress.parts >= 1 && progress.parts <= STORAGE_BOUNDS.parts
+        && progress.partsPersisted >= 1 && progress.partsPersisted <= progress.parts
+        && progress.receivedCount >= 0 && progress.receivedCount <= progress.parts * STORAGE_BOUNDS.sourcesPerPart
+        && progress.persistedSources >= 0 && progress.persistedSources <= progress.receivedCount
+        && progress.persistedSources <= progress.partsPersisted * STORAGE_BOUNDS.sourcesPerPart
+        && (progress.partsPersisted !== progress.parts || progress.complete),
+        'Persisted scoped collection progress mismatch');
+      // Counts alone cannot establish contiguous committed parts or per-part bounds.
+      const partRange = z.strictObject({ first_part: partIndex, last_part: partIndex }).parse(
+        this.#db.prepare('SELECT MIN(part_index) AS first_part, MAX(part_index) AS last_part FROM collection_parts WHERE tenant_id = ? AND collection_id = ?')
+          .get(tenant, collection.id));
+      invariant(partRange.first_part === 1 && partRange.last_part === progress.partsPersisted,
+        'Persisted scoped collection part sequence mismatch');
+      const sourceGroups = z.array(z.strictObject({
+        part_index: partIndex, n: z.number().int().min(1).max(STORAGE_BOUNDS.sourcesPerPart),
+      })).max(STORAGE_BOUNDS.parts).parse(this.#db.prepare(`SELECT part_index, COUNT(*) AS n FROM source_records
+        WHERE tenant_id = ? AND collection_id = ? GROUP BY part_index ORDER BY part_index LIMIT ?`)
+        .all(tenant, collection.id, STORAGE_BOUNDS.parts + 1));
+      invariant(sourceGroups.length <= progress.partsPersisted
+        && sourceGroups.every((group) => group.part_index <= progress.partsPersisted)
+        && sourceGroups.reduce((sum, group) => sum + group.n, 0) === progress.persistedSources,
+        'Persisted scoped collection source group mismatch');
+      return progress;
+    });
   }
   async getCollectionSnapshot(context: TenantContext, input: string): Promise<CollectionEvidenceSnapshot | null> {
     const tenant = requireTenantContext(context);

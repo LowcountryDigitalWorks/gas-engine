@@ -31,6 +31,9 @@ export interface CollectionProgress {
   partsPersisted: number;
   complete: boolean;
 }
+export interface ScopedCollectionProgressReader {
+  getScopedCollectionProgress(context: TenantContext, selector: SourceContext & { collectionId: string }): Promise<CollectionProgress | null>;
+}
 /**
  * One tenant-scoped, transactionally consistent read view of a persisted collection.
  * Implementations must resolve all three fields from the same repository snapshot.
