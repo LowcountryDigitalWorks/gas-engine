@@ -24,6 +24,9 @@ function identity(granted = true) {
 function request(method: string, params?: unknown, init?: RequestInit) {
   return new Request(endpoint, { method: 'POST', headers: {...headers, 'MCP-Protocol-Version':'2026-07-28', 'MCP-Method':method, ...(method==='tools/call'?{'MCP-Name':descriptor.mcp.name}:{})}, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...(params as Record<string,unknown> | undefined), _meta: { 'io.modelcontextprotocol/protocolVersion':'2026-07-28', 'io.modelcontextprotocol/clientInfo':{name:'proof',version:'1'}, 'io.modelcontextprotocol/clientCapabilities':{} } } }), ...init });
 }
+function notificationRequest(method: string, init?: RequestInit) {
+  return new Request(endpoint, { method: 'POST', headers: {...headers, 'MCP-Protocol-Version':'2026-07-28', 'MCP-Method':method}, body: JSON.stringify({ jsonrpc: '2.0', method, params: { _meta: { 'io.modelcontextprotocol/protocolVersion':'2026-07-28', 'io.modelcontextprotocol/clientInfo':{name:'proof',version:'1'}, 'io.modelcontextprotocol/clientCapabilities':{} } } }), ...init });
+}
 
 for (const version of ['2026-07-28'] as const) {
   test('official SDK ' + version + ' exact discovery, service/REST parity and revocation', async t => {
@@ -139,6 +142,73 @@ test('aborted request cannot return a successful result after the read completes
   const response=await pending;
   assert.notEqual(response.status,200);
   assert.doesNotMatch(await response.text(),/receivedCount/);
+});
+
+test('late abort during pinned SDK cleanup suppresses both 200 and 202 responses', {timeout:5000}, async () => {
+  const OriginalResponse = globalThis.Response;
+  const handler = createCollectionProgressMcpHandler(
+    { async authenticate() { return identity(); } },
+    { async getCollectionProgress() { return { receivedCount: 1, persistedSources: 1, parts: 1, partsPersisted: 1, complete: true }; } },
+    endpoint,
+  );
+  const valid = { name: descriptor.mcp.name, arguments: selector() };
+  let events: string[] = [];
+  let controller = new AbortController();
+  let arm = false;
+  class AbortOnCommitResponse extends OriginalResponse {
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      super(body, init);
+      const status = init?.status;
+      const cacheControl = new Headers(init?.headers).get('Cache-Control');
+      if (arm && cacheControl === 'no-store' && ((status === 200 && body instanceof Uint8Array) || (status === 202 && body === null))) {
+        arm = false;
+        events.push('response-constructed:' + String(status));
+        const target = controller;
+        queueMicrotask(() => {
+          events.push('abort-microtask');
+          target.abort();
+        });
+      }
+    }
+  }
+  globalThis.Response = AbortOnCommitResponse;
+  try {
+    // Normal 200 control (no abort).
+    const normal200 = await handler(request('tools/call', valid));
+    assert.equal(normal200.status, 200);
+    assert.equal(normal200.headers.get('Cache-Control'), 'no-store');
+    assert.match(await normal200.text(), /receivedCount/);
+
+    // Late abort during finally { await sdk.close(); } on 200 response.
+    events = [];
+    controller = new AbortController();
+    arm = true;
+    const late200 = await handler(request('tools/call', valid, { signal: controller.signal }));
+    events.push('handler-return');
+    assert.deepEqual(events, ['response-constructed:200', 'abort-microtask', 'handler-return']);
+    assert.equal(late200.status, 400);
+    assert.equal(late200.headers.get('Cache-Control'), 'no-store');
+    assert.doesNotMatch(await late200.text(), /receivedCount|persistedSources/);
+
+    // Normal 202 control (no abort).
+    const normal202 = await handler(notificationRequest('notifications/initialized'));
+    assert.equal(normal202.status, 202);
+    assert.equal(normal202.headers.get('Cache-Control'), 'no-store');
+    assert.equal(await normal202.text(), '');
+
+    // Late abort during finally { await sdk.close(); } on 202 response.
+    events = [];
+    controller = new AbortController();
+    arm = true;
+    const late202 = await handler(notificationRequest('notifications/initialized', { signal: controller.signal }));
+    events.push('handler-return');
+    assert.deepEqual(events, ['response-constructed:202', 'abort-microtask', 'handler-return']);
+    assert.equal(late202.status, 400);
+    assert.equal(late202.headers.get('Cache-Control'), 'no-store');
+    assert.match(await late202.text(), /invalid_request/);
+  } finally {
+    globalThis.Response = OriginalResponse;
+  }
 });
 
 for (const version of ['2026-07-28'] as const) {

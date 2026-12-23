@@ -138,31 +138,37 @@ export function createCollectionProgressMcpHandler(
         });
         return server;
       }, { legacy: 'reject', keepAliveMs: 0, maxRequestBodySize: maxBytes });
+      let response: Response;
       try {
         const result = await sdk.fetch(request, { parsedBody: body });
         if (request.signal.aborted) { void result.body?.cancel().catch(() => {}); throw new BoundaryError(400); }
-        if (result.status === 202 && !result.body) return new Response(null, { status: 202, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
-        if (result.status !== 200) { void result.body?.cancel().catch(() => {}); throw new BoundaryError(400); }
-        const bytes = await boundedBytes(result.body, request.signal, 500);
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        const type = result.headers.get('content-type') ?? '';
-        // No subscription, progress or arbitrary error stream is admitted. Validate
-        // terminal SDK framing without replacing successful protocol messages.
-        const frames = type.startsWith('application/json') ? [text] : type.startsWith('text/event-stream')
-          ? text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()) : [];
-        if (frames.length !== 1) throw new BoundaryError(500);
-        const envelope = object(JSON.parse(frames[0]!));
-        if (Object.hasOwn(envelope, 'error') || !Object.hasOwn(envelope, 'result')) throw new BoundaryError(400);
-        // The SDK may produce its own diagnostic tool errors; only our fixed
-        // non-echo business error results may cross this boundary.
-        const value = object(envelope.result);
-        if (value.isError === true) {
-          const content = value.content;
-          if (!Array.isArray(content) || content.length !== 1 || !['not_found','internal_error','cancelled'].includes(String(object(content[0]).text))) throw new BoundaryError(400);
+        if (result.status === 202 && !result.body) {
+          response = new Response(null, { status: 202, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+        } else {
+          if (result.status !== 200) { void result.body?.cancel().catch(() => {}); throw new BoundaryError(400); }
+          const bytes = await boundedBytes(result.body, request.signal, 500);
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          const type = result.headers.get('content-type') ?? '';
+          // No subscription, progress or arbitrary error stream is admitted. Validate
+          // terminal SDK framing without replacing successful protocol messages.
+          const frames = type.startsWith('application/json') ? [text] : type.startsWith('text/event-stream')
+            ? text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()) : [];
+          if (frames.length !== 1) throw new BoundaryError(500);
+          const envelope = object(JSON.parse(frames[0]!));
+          if (Object.hasOwn(envelope, 'error') || !Object.hasOwn(envelope, 'result')) throw new BoundaryError(400);
+          // The SDK may produce its own diagnostic tool errors; only our fixed
+          // non-echo business error results may cross this boundary.
+          const value = object(envelope.result);
+          if (value.isError === true) {
+            const content = value.content;
+            if (!Array.isArray(content) || content.length !== 1 || !['not_found','internal_error','cancelled'].includes(String(object(content[0]).text))) throw new BoundaryError(400);
+          }
+          if (request.signal.aborted) throw new BoundaryError(400);
+          response = new Response(bytes, { status: 200, headers: { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
         }
-        if (request.signal.aborted) throw new BoundaryError(400);
-        return new Response(bytes, { status: 200, headers: { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
       } finally { await sdk.close(); }
+      if (request.signal.aborted) throw new BoundaryError(400);
+      return response;
     } catch (e) {
       return failure(e instanceof BoundaryError ? e.status : 500);
     } finally {
