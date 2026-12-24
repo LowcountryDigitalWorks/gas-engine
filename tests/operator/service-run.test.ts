@@ -515,10 +515,11 @@ test('Release 0.18 adds no schema/migration/network/cloud/AI/private runtime/dep
     devDependencies: Record<string, string>;
   };
   assert.equal(packageJson.version, '0.26.0');
-  assert.deepEqual(packageJson.dependencies, { zod: '4.6.7' });
+  assert.deepEqual(packageJson.dependencies, { zod: '4.6.7', '@modelcontextprotocol/server': '2.4.0' });
   assert.deepEqual(packageJson.devDependencies, {
     '@types/node': '24.13.4',
     typescript: '7.0.2',
+    '@modelcontextprotocol/client': '2.4.0',
   });
 
   const production = [

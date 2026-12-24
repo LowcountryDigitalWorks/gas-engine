@@ -12,9 +12,8 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
-test('production surface is local-only; SQLite/filesystem access is confined to authorized local/admin seams', () => {
-  for (const path of sourceFiles('src')) {
-    const content = readFileSync(path, 'utf8');
+function assertLocalSource(path: string, content: string): void {
+    const mcpSeam = /src[\\/]service[\\/]mcp\.ts$/.test(path);
     assert.match(path, /\.ts$/);
     for (const match of content.matchAll(/(?:from\s+|import\s*)['"]([^'"]+)['"]/g)) {
       const specifier = match[1]!;
@@ -24,11 +23,33 @@ test('production surface is local-only; SQLite/filesystem access is confined to 
       const runtimeBuiltins = ['node:fs', 'node:path', 'node:sqlite'];
       assert.ok(specifier.startsWith('.') || ['zod', 'node:crypto', 'node:util'].includes(specifier)
         || (sqliteAdapter && specifier === 'node:sqlite')
-        || (runtimePortability && runtimeBuiltins.includes(specifier)), `${path}: unexpected import ${specifier}`);
+        || (runtimePortability && runtimeBuiltins.includes(specifier))
+        || (mcpSeam && specifier === '@modelcontextprotocol/server'), `${path}: unexpected import ${specifier}`);
       if (/src[\\/](contracts|domain|lib)[\\/]/.test(path)) assert.doesNotMatch(specifier, /persistence/, 'Core must remain independent of storage');
     }
-    assert.doesNotMatch(content, /\b(?:fetch|WebSocket|XMLHttpRequest|require)\s*\(|\bimport\s*\(/, `${path}: dynamic/network capability`);
-  }
+    const exactSdkCall = 'const result = await sdk.fetch(request, { parsedBody: body });';
+    const checked = mcpSeam ? content.replace(exactSdkCall, '') : content;
+    assert.doesNotMatch(checked, /\b(?:fetch|WebSocket|XMLHttpRequest|require)\s*\(|\bimport\s*\(/, `${path}: dynamic/network capability`);
+}
+
+test('production surface is local-only; SQLite/filesystem access is confined to authorized local/admin seams', () => {
+  for (const path of sourceFiles('src')) assertLocalSource(path, readFileSync(path, 'utf8'));
+});
+
+test('only the named in-process SDK call and server import are admitted', () => {
+  const path = 'src/service/mcp.ts';
+  const exact = "import { createMcpHandler } from '@modelcontextprotocol/server'; const result = await sdk.fetch(request, { parsedBody: body });";
+  assert.doesNotThrow(() => assertLocalSource(path, exact));
+  for (const invalid of [
+    "fetch('https://synthetic.invalid')",
+    "globalThis.fetch('https://synthetic.invalid')",
+    "other.fetch(request)",
+    "import { Client } from '@modelcontextprotocol/client'",
+    "import { connect } from 'node:net'",
+    "import('node:http')",
+    "const result = await sdk.fetch(request, { parsedBody: body });",
+  ]) assert.throws(() => assertLocalSource(path, exact + '\n' + invalid));
+  assert.throws(() => assertLocalSource('src/operator/other.ts', exact));
 });
 
 test('all public wire schemas export with strict unknown-field and version constraints', () => {
