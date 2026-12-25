@@ -678,6 +678,50 @@ test('capacity and single-unit canonical failures are explicit with no truncatio
   expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(tooLarge), trustedConfig), 'unit_too_large');
 });
 
+test('empty Lighthouse arrays still validate source metadata canonically and reject ill-formed UTF-16 at ingress', () => {
+  const emptyLighthouse = fixture();
+  emptyLighthouse.sources.lighthouse.categoryScores = [];
+  emptyLighthouse.sources.lighthouse.observations = [];
+  refreshFlattened(emptyLighthouse);
+  const adapted = adaptWqtNormalizedEvidence(bytes(emptyLighthouse), trustedConfig);
+  assert.equal(collection(adapted, 'lighthouse').batches[0]!.collection.completeness.receivedCount, 0);
+
+  const oversizedEmpty = structuredClone(emptyLighthouse);
+  const huge = 'x'.repeat(16_384);
+  oversizedEmpty.sources.lighthouse.fetchTime = huge;
+  oversizedEmpty.sources.lighthouse.requestedUrl = huge;
+  oversizedEmpty.sources.lighthouse.finalUrl = huge;
+  oversizedEmpty.sources.lighthouse.userAgent = huge;
+  expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(oversizedEmpty), trustedConfig), 'unit_too_large');
+
+  for (const field of ['fetchTime', 'requestedUrl', 'finalUrl', 'userAgent'] as const) {
+    const illFormedMeta = structuredClone(emptyLighthouse);
+    illFormedMeta.sources.lighthouse[field] = 'bad-\ud800-meta';
+    expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(illFormedMeta), trustedConfig), 'invalid_source');
+  }
+
+  const illFormedObservation = fixtureMinor2();
+  illFormedObservation.sources.lighthouse.observations[0].title = 'bad-\udc00-title';
+  refreshFlattened(illFormedObservation);
+  expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(illFormedObservation), trustedConfig), 'invalid_source');
+
+  const illFormedFact = fixtureMinor2();
+  illFormedFact.sources.siteone.observations[0].facts = [
+    { id: 'synthetic-text', valueType: 'text', value: 'bad-\ud800-fact' },
+  ];
+  refreshFlattened(illFormedFact);
+  expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(illFormedFact), trustedConfig), 'invalid_source');
+
+  const illFormedConfig: WqtAdapterConfig = {
+    ...trustedConfig,
+    availability: {
+      ...trustedConfig.availability,
+      lighthouse: { state: 'unavailable', reason: 'bad-\ud800-reason' },
+    },
+  };
+  expectAdapterError(() => adaptWqtNormalizedEvidence(bytes(emptyLighthouse), illFormedConfig), 'invalid_input');
+});
+
 test('adapted multipart persistence reports incomplete progress until the final part', async (t) => {
   const value = fixture();
   replaceLighthouseCategories(value, 20);
