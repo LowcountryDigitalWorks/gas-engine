@@ -430,3 +430,53 @@ test('excerpt controls preserve full characters and trusted reason semantics', (
   assert.throws(() => composeSiteAuditAnnex(report, Buffer.from('not-json'), config, select),
     (error: unknown) => error instanceof WqtAdapterError);
 });
+
+test('empty Lighthouse source metadata and ill-formed UTF-16 fail closed at WQT ingress instead of leaking through excerpt', () => {
+  const emptyLighthouse = fixture();
+  emptyLighthouse.sources.lighthouse.categoryScores = [];
+  emptyLighthouse.sources.lighthouse.observations = [];
+  refold(emptyLighthouse);
+
+  const valid = composeSiteAuditAnnex(report, bytes(emptyLighthouse), config, [select[0]!]);
+  const lighthouseStatus = valid.sources.find((item) => item.provider === 'lighthouse')!;
+  assert.equal(lighthouseStatus.availability, 'available');
+  assert.equal(lighthouseStatus.observationCount, 0);
+  assert.equal(lighthouseStatus.reportedAt, emptyLighthouse.sources.lighthouse.fetchTime);
+  assert.match(renderCustomerServiceReportHtml(report, valid), /Internal technical site audit evidence annex/);
+
+  for (const malformedFetchTime of [
+    '2026-10-02T00:00:00Z-\ud800',
+    'A'.repeat(239) + '\ud800' + ' tail',
+    'A'.repeat(245) + '\udc00',
+  ]) {
+    const illFormed = structuredClone(emptyLighthouse);
+    illFormed.sources.lighthouse.fetchTime = malformedFetchTime;
+    assert.throws(
+      () => composeSiteAuditAnnex(report, bytes(illFormed), config, [select[0]!]),
+      (error: unknown) => error instanceof WqtAdapterError && error.code === 'invalid_source',
+    );
+  }
+
+  const oversizedEmpty = structuredClone(emptyLighthouse);
+  const huge = 'x'.repeat(16_384);
+  oversizedEmpty.sources.lighthouse.fetchTime = huge;
+  oversizedEmpty.sources.lighthouse.requestedUrl = huge;
+  oversizedEmpty.sources.lighthouse.finalUrl = huge;
+  oversizedEmpty.sources.lighthouse.userAgent = huge;
+  assert.throws(
+    () => composeSiteAuditAnnex(report, bytes(oversizedEmpty), config, [select[0]!]),
+    (error: unknown) => error instanceof WqtAdapterError && error.code === 'unit_too_large',
+  );
+
+  const illFormedReasonConfig: WqtAdapterConfig = {
+    ...config,
+    availability: {
+      ...config.availability,
+      lighthouse: { state: 'unavailable', reason: 'A'.repeat(245) + '\ud800' },
+    },
+  };
+  assert.throws(
+    () => composeSiteAuditAnnex(report, bytes(emptyLighthouse), illFormedReasonConfig, [select[0]!]),
+    (error: unknown) => error instanceof WqtAdapterError && error.code === 'invalid_input',
+  );
+});

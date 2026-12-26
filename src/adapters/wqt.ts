@@ -90,9 +90,12 @@ export interface WqtAdaptationResult {
   readonly collections: readonly [WqtAdaptedCollection, WqtAdaptedCollection];
 }
 
-const boundedText = z.string().max(16_384);
+const wellFormed = (value: string): boolean => value.isWellFormed();
+const wellFormedMessage = 'Normalized WQT text must contain well-formed UTF-16.';
+const boundedText = z.string().max(16_384).refine(wellFormed, wellFormedMessage);
 const nullableBoundedText = boundedText.nullable();
-const sourceKey = boundedText.min(1).regex(/\S/);
+const nonEmptyBoundedText = z.string().min(1).max(16_384).refine(wellFormed, wellFormedMessage);
+const sourceKey = z.string().min(1).max(16_384).regex(/\S/).refine(wellFormed, wellFormedMessage);
 const nullableScore = z.number().min(-1e15).max(1e15).nullable();
 const wqtSiteId = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 
@@ -114,7 +117,7 @@ const siteOneFactSchema = z.discriminatedUnion('valueType', [
   z.strictObject({
     id: siteOneFactId,
     valueType: z.literal('text'),
-    value: z.string().max(256).nullable(),
+    value: z.string().max(256).refine(wellFormed, wellFormedMessage).nullable(),
     unit: siteOneFactUnit.optional(),
   }),
   z.strictObject({
@@ -147,13 +150,13 @@ const siteOneFactsSchema = z.array(siteOneFactSchema).max(8).superRefine((facts,
 const siteOneObservationMinor1Schema = z.strictObject({
   source: z.literal('siteone'),
   code: sourceKey,
-  sourceStatus: z.string().min(1).max(2_048).regex(/\S/).nullable(),
+  sourceStatus: z.string().min(1).max(2_048).regex(/\S/).refine(wellFormed, wellFormedMessage).nullable(),
   message: nullableBoundedText,
 });
 const siteOneObservationMinor2Schema = z.strictObject({
   source: z.literal('siteone'),
   code: sourceKey,
-  sourceStatus: z.string().min(1).max(2_048).regex(/\S/).nullable(),
+  sourceStatus: z.string().min(1).max(2_048).regex(/\S/).refine(wellFormed, wellFormedMessage).nullable(),
   message: nullableBoundedText,
   facts: siteOneFactsSchema.optional(),
 });
@@ -170,7 +173,7 @@ const lighthouseObservationSchema = z.strictObject({
   scoreDisplayMode: nullableBoundedText,
   displayValue: nullableBoundedText,
   numericValue: nullableScore,
-  numericUnit: z.string().min(1).max(128).regex(/\S/).nullable(),
+  numericUnit: z.string().min(1).max(128).regex(/\S/).refine(wellFormed, wellFormedMessage).nullable(),
 });
 const siteOneSourceMinor1Schema = z.strictObject({
   tool: boundedText,
@@ -203,7 +206,7 @@ const lighthouseSourceSchema = z.strictObject({
 const artifactBase = {
   schemaVersion: z.literal(WQT_INPUT_SCHEMA_VERSION),
   siteId: wqtSiteId,
-  target: boundedText.min(1),
+  target: nonEmptyBoundedText,
   evidenceOnly: z.boolean(),
   gatePolicy: z.strictObject({
     qualityThresholdsApplied: z.boolean(),
@@ -236,7 +239,7 @@ const artifactSchema = z.discriminatedUnion('schemaMinorVersion', [
 const configSchema = z.strictObject({
   scope: scopeSchema,
   expectedSiteId: wqtSiteId,
-  expectedTargetOrigin: boundedText.min(1),
+  expectedTargetOrigin: nonEmptyBoundedText,
   providerConnectionIds: z.strictObject({ siteone: identifier, lighthouse: identifier }),
   timing: z.strictObject({
     observedAt: timestamp,
@@ -333,6 +336,12 @@ function parseConfig(input: WqtAdapterConfig): ParsedConfig {
       && timing.observedAt <= timing.collectedAt && timing.collectedAt <= timing.receivedAt)) {
     fail('invalid_input', 'Trusted WQT canonical timing is inconsistent.');
   }
+  for (const provider of ['siteone', 'lighthouse'] as const) {
+    const availability = config.availability[provider];
+    if (availability.state !== 'available' && !availability.reason.isWellFormed()) {
+      fail('invalid_input', 'Trusted WQT availability reason must contain well-formed UTF-16.');
+    }
+  }
   return config;
 }
 
@@ -345,6 +354,17 @@ function requireUniqueKeys<T>(items: readonly T[], key: (item: T) => string, lab
   }
 }
 
+function canonicalObservation(observation: unknown): string {
+  try {
+    return canonicalJson(observation);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      fail('unit_too_large', 'A normalized WQT observation exceeds the canonical representation limit.');
+    }
+    fail('invalid_source', 'A normalized WQT observation is not canonically representable.');
+  }
+}
+
 function reconcileFlattened(artifact: WqtArtifact): void {
   const expected = [...artifact.sources.siteone.observations, ...artifact.sources.lighthouse.observations]
     .sort((left, right) => `${left.source}:${left.code}`.localeCompare(`${right.source}:${right.code}`));
@@ -352,7 +372,7 @@ function reconcileFlattened(artifact: WqtArtifact): void {
     fail('flattened_observation_mismatch', 'Flattened WQT observations do not reconcile with nested source observations.');
   }
   for (let index = 0; index < expected.length; index++) {
-    if (canonicalJson(expected[index]) !== canonicalJson(artifact.observations[index])) {
+    if (canonicalObservation(expected[index]) !== canonicalObservation(artifact.observations[index])) {
       fail('flattened_observation_mismatch', 'Flattened WQT observations do not reconcile with nested source observations.');
     }
   }
@@ -432,8 +452,11 @@ function mappingSemantics(artifact: WqtArtifact): {
 function sourceDigest(material: unknown): string {
   try {
     return hashCanonicalJson(material);
-  } catch {
-    fail('unit_too_large', 'A normalized WQT source unit cannot fit the canonical source-integrity representation.');
+  } catch (error) {
+    if (error instanceof RangeError) {
+      fail('unit_too_large', 'A normalized WQT source unit cannot fit the canonical source-integrity representation.');
+    }
+    fail('invalid_source', 'A normalized WQT source unit is not canonically representable.');
   }
 }
 
@@ -490,7 +513,7 @@ function makeSiteOneUnits(artifact: WqtArtifact): SourceUnit[] {
     const normalizedSlice = facts.length === 0 ? item : { ...item, facts };
     const duplicateCode = (findingCounts.get(item.code) ?? 0) > 1;
     const variantDigest = duplicateCode
-      ? hashCanonicalJson({
+      ? sourceDigest({
           code: item.code,
           message: item.message,
           factDescriptors: facts.map((fact) => ({
@@ -561,6 +584,8 @@ function makeLighthouseUnits(artifact: WqtArtifact): SourceUnit[] {
     providerId: 'lighthouse',
     metadata,
   } as const;
+  // Validate source metadata canonically even when categoryScores and observations are both empty.
+  sourceDigest(base);
   const units: SourceUnit[] = [];
   const add = (kind: string, key: string, slice: unknown, observations: ObservationSpec[]): void => {
     units.push({ providerId: 'lighthouse', kind, key, digest: sourceDigest({ ...base, sourceKind: kind, sourceKey: key, slice }), observations });
