@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "ldw.decloak-scan-evidence.v1",
+  "provider": "decloak",
+  "evidenceOnly": true,
+  "siteId": "example-site",
+  "origin": "https://example.test",
+  "scan": {
+    "id": "synthetic-decloak-scan-001",
+    "url": "https://example.test",
+    "status": "complete",
+    "score": 81,
+    "grade": "B",
+    "createdAt": "2026-12-20T12:00:00.000Z",
+    "completedAt": "2026-12-20T12:01:00.000Z",
+    "findingCounts": {
+      "critical": 0,
+      "high": 0,
+      "medium": 1,
+      "low": 1,
+      "info": 2
+    }
+  },
+  "findings": [
+    {
+      "id": "synthetic-finding-hsts-001",
+      "scanId": "synthetic-decloak-scan-001",
+      "severity": "medium",
+      "category": "Weak Header",
+      "title": "HSTS max-age is too short",
+      "checkId": "l1.hsts-max-age",
+      "description": "Synthetic HSTS max-age observation for adapter tests.",
+      "evidence": "max-age=15552000",
+      "location": "https://example.test/",
+      "pageUrl": "https://example.test/",
+      "layer": 1
+    },
+    {
+      "id": "synthetic-finding-hsts-002",
+      "scanId": "synthetic-decloak-scan-001",
+      "severity": "medium",
+      "category": "Weak Header",
+      "title": "HSTS max-age is too short",
+      "checkId": "l1.hsts-max-age",
+      "evidence": "max-age=15552000",
+      "pageUrl": "https://example.test/about/",
+      "layer": 1
+    },
+    {
+      "id": "synthetic-finding-html-001",
+      "scanId": "synthetic-decloak-scan-001",
+      "severity": "low",
+      "category": "Dangerous Code Pattern",
+      "title": "innerHTML assignment detected",
+      "checkId": "l4.innerhtml",
+      "evidence": "innerHTML=",
+      "location": "inline-script-0",
+      "pageUrl": "https://example.test/",
+      "layer": 4
+    },
+    {
+      "id": "synthetic-finding-info-001",
+      "scanId": "synthetic-decloak-scan-001",
+      "severity": "info",
+      "category": "Informational Header",
+      "title": "Server header is present",
+      "checkId": "l1.server-header",
+      "evidence": "server=synthetic",
+      "pageUrl": "https://example.test/",
+      "layer": 1
+    },
+    {
+      "id": "synthetic-finding-info-002",
+      "scanId": "synthetic-decloak-scan-001",
+      "severity": "info",
+      "category": "Informational Header",
+      "title": "Server header is present",
+      "checkId": "l1.server-header",
+      "pageUrl": "https://example.test/about/",
+      "layer": 1
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "pageSize": 50,
+    "total": 5,
+    "totalPages": 1
+  }
+}
