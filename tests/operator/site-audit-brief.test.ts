@@ -397,8 +397,12 @@ test('LDW dogfood-shaped site-003 brief uses synthetic evidence only', () => {
   assert.equal(brief.target, target);
   assert.equal(brief.readiness, 'ready');
   const pack = assembleSiteAuditBriefPackage(brief, renderSiteAuditBriefHtml(brief));
-  assert.match(pack.files[0]!.content, /site-003/);
-  assert.match(pack.files[0]!.content, /https:\/\/lowcountrydigitalworks.com/);
+  const packaged = JSON.parse(pack.files[0]!.content) as {
+    scope: { siteId: string };
+    target: string;
+  };
+  assert.equal(packaged.scope.siteId, 'site-003');
+  assert.equal(packaged.target, 'https://lowcountrydigitalworks.com');
   assert.doesNotMatch(pack.files[0]!.content, /customer evidence|api[_-]?key/i);
 });
 
