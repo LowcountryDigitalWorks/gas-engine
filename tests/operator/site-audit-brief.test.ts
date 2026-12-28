@@ -62,8 +62,8 @@ function decloakFixture(siteId = 'example-site', origin = 'https://example.test'
     if (typeof finding.pageUrl === 'string') {
       finding.pageUrl = finding.pageUrl.replace('https://example.test', origin);
     }
-    if (typeof finding.location === 'string' && finding.location.startsWith('https://example.test')) {
-      finding.location = finding.location.replace('https://example.test', origin);
+    if (typeof finding.location === 'string' && URL.canParse(finding.location) && new URL(finding.location).origin === 'https://example.test') {
+      finding.location = origin + finding.location.slice('https://example.test'.length);
     }
   }
   return value;
