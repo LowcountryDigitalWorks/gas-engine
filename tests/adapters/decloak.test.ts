@@ -157,8 +157,8 @@ test('LDW dogfood-shaped synthetic Decloak evidence stays on the trusted origin'
     if (typeof finding.pageUrl === 'string') {
       finding.pageUrl = finding.pageUrl.replace('https://example.test', 'https://lowcountrydigitalworks.com');
     }
-    if (typeof finding.location === 'string' && finding.location.startsWith('https://example.test')) {
-      finding.location = finding.location.replace('https://example.test', 'https://lowcountrydigitalworks.com');
+    if (typeof finding.location === 'string' && URL.canParse(finding.location) && new URL(finding.location).origin === 'https://example.test') {
+      finding.location = 'https://lowcountrydigitalworks.com' + finding.location.slice('https://example.test'.length);
     }
   }
   const result = adaptDecloakScanEvidence(bytes(value), config({
