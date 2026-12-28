@@ -87,6 +87,39 @@ export function renderSiteAuditBriefHtml(brief: SiteAuditBrief): string {
     verified.selected.map((fact) => [fact.family, fact.code, factValue(fact)]),
     'No technical observations were selected by the human reviewer; this is not a passed audit.',
   );
+  const posture = verified.securityPosture;
+  const postureSummary = table(
+    'Decloak Security Posture — source observations only',
+    ['State', 'Scan', 'Score', 'Grade', 'Critical', 'High', 'Medium', 'Low', 'Info', 'Findings'],
+    [[
+      posture.state,
+      posture.scanId ?? 'not supplied',
+      posture.score ?? 'not verified',
+      posture.grade ?? 'not verified',
+      posture.severityCounts.critical ?? 'not verified',
+      posture.severityCounts.high ?? 'not verified',
+      posture.severityCounts.medium ?? 'not verified',
+      posture.severityCounts.low ?? 'not verified',
+      posture.severityCounts.info ?? 'not verified',
+      posture.findingCount ?? 'not verified',
+    ]],
+    'Decloak security posture is not supplied. This is not a passed audit.',
+  );
+  const postureFindings = table(
+    'Decloak finding summaries — not ranked',
+    ['Check', 'Severity', 'Title', 'Occurrences', 'Evidence', 'Provenance'],
+    posture.summaries.map((summary) => [
+      summary.checkId,
+      summary.severity,
+      summary.title,
+      summary.occurrenceCount,
+      summary.evidenceExcerpt ?? 'not supplied',
+      summary.provenanceRef,
+    ]),
+    posture.state === 'supplied'
+      ? 'No Decloak finding summaries were present in the supplied page.'
+      : 'Decloak finding summaries are not verified.',
+  );
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -109,6 +142,8 @@ caption{text-align:left;font-weight:700;padding:.5rem 0}th,td{border:1px solid #
 <p>Generated ${escapeHtml(verified.generatedAt)} for site ${escapeHtml(verified.scope.siteId)} at ${escapeHtml(verified.target)}.</p>
 <p>Brief ID <code>${escapeHtml(verified.id)}</code>. Readiness ${escapeHtml(verified.readiness)}. Human review required. No automatic action.</p>
 ${sources}
+${postureSummary}
+${postureFindings}
 ${facts}
 ${selected}
 <ul>${verified.missingness.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>

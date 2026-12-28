@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import type { DecloakAdapterConfig } from '../../src/adapters/decloak.js';
 import type { DomscanAdapterConfig } from '../../src/adapters/domscan.js';
 import type { WqtAdapterConfig } from '../../src/adapters/wqt.js';
 import {
@@ -17,6 +18,7 @@ import { createTestTenantContext } from '../support/tenant-authority.js';
 const wqtOriginal = JSON.parse(readFileSync('tests/fixtures/wqt-normalized-v1.2.json', 'utf8')) as Record<string, any>;
 const dnsOriginal = JSON.parse(readFileSync('tests/fixtures/domscan-dns-security-sidecar.v1.json', 'utf8')) as Record<string, any>;
 const agentOriginal = JSON.parse(readFileSync('tests/fixtures/domscan-agent-readiness-sidecar.v1.json', 'utf8')) as Record<string, any>;
+const decloakOriginal = JSON.parse(readFileSync('tests/fixtures/decloak-scan-evidence.v1.json', 'utf8')) as Record<string, any>;
 
 const alpha = createTestTenantContext('tenant-alpha');
 const beta = createTestTenantContext('tenant-beta');
@@ -48,6 +50,22 @@ function agentFixture(siteId = 'example-site', origin = 'https://example.test'):
   value.origin = origin;
   value.requestedRootUrl = origin + '/';
   value.finalRootUrl = origin + '/';
+  return value;
+}
+
+function decloakFixture(siteId = 'example-site', origin = 'https://example.test'): Record<string, any> {
+  const value = structuredClone(decloakOriginal);
+  value.siteId = siteId;
+  value.origin = origin;
+  value.scan.url = origin;
+  for (const finding of value.findings) {
+    if (typeof finding.pageUrl === 'string') {
+      finding.pageUrl = finding.pageUrl.replace('https://example.test', origin);
+    }
+    if (typeof finding.location === 'string' && finding.location.startsWith('https://example.test')) {
+      finding.location = finding.location.replace('https://example.test', origin);
+    }
+  }
   return value;
 }
 
@@ -112,6 +130,23 @@ function agentConfig(
   };
 }
 
+function decloakConfig(
+  scope = { tenantId: 'tenant-alpha', siteId: 'site-alpha', siteScopeRevisionId: 'synthetic-scope-alpha-r1' },
+  expectedSiteId = 'example-site',
+  expectedOrigin = 'https://example.test',
+): DecloakAdapterConfig {
+  return {
+    scope: structuredClone(scope),
+    expectedSiteId,
+    expectedOrigin,
+    expectedScanId: 'synthetic-decloak-scan-001',
+    providerConnectionId: 'synthetic-decloak-connection',
+    collectedAt: '2026-12-20T12:02:00.000Z',
+    receivedAt: '2026-12-20T12:03:00.000Z',
+    availability: { state: 'available', reference: 'synthetic-decloak-export' },
+  };
+}
+
 function request(overrides: Partial<SiteAuditBriefRequest> = {}): SiteAuditBriefRequest {
   return {
     version: 'site-audit-brief.v1',
@@ -145,7 +180,15 @@ test('site audit brief JSON is deterministic and binds accepted WQT plus DomScan
   assert.equal(first.noAutomaticAction, true);
   assert.deepEqual(first.sources.map((source) => source.family), [
     'wqt.siteone', 'wqt.lighthouse', 'domscan.dns_security', 'domscan.agent_readiness',
+    'decloak.security_posture',
   ]);
+  assert.equal(first.securityPosture.state, 'not_supplied');
+  assert.equal(first.securityPosture.score, null);
+  assert.equal(first.securityPosture.grade, null);
+  assert.deepEqual(first.securityPosture.severityCounts, {
+    critical: null, high: null, medium: null, low: null, info: null,
+  });
+  assert.equal(first.sources.find((source) => source.family === 'decloak.security_posture')!.observationCount, null);
   assert.ok(first.facts.some((fact) => fact.family === 'wqt.siteone' && fact.code === 'redirects'));
   assert.ok(first.facts.some((fact) => fact.family === 'wqt.lighthouse' && fact.code === 'first-contentful-paint'));
   assert.ok(first.facts.some((fact) => fact.family === 'domscan.dns_security' && fact.code === 'spf'));
@@ -207,6 +250,8 @@ test('omitted DomScan sources stay not_supplied and do not invent checks', () =>
   assert.equal(brief.sources.find((source) => source.family === 'domscan.dns_security')!.observationCount, null);
   assert.equal(brief.facts.some((fact) => fact.family.startsWith('domscan.')), false);
   assert.ok(brief.missingness.some((item) => item.includes('dns_security sidecar was not supplied')));
+  assert.equal(brief.securityPosture.state, 'not_supplied');
+  assert.equal(brief.securityPosture.severityCounts.critical, null);
 });
 
 test('unavailable WQT source keeps unverified counts and rejects selection', () => {
@@ -404,6 +449,156 @@ test('LDW dogfood-shaped site-003 brief uses synthetic evidence only', () => {
   assert.equal(packaged.scope.siteId, 'site-003');
   assert.equal(packaged.target, 'https://lowcountrydigitalworks.com');
   assert.doesNotMatch(pack.files[0]!.content, /customer evidence|api[_-]?key/i);
+});
+
+test('optional Decloak Security Posture binds score, observed-zero counts, and HSTS summaries', () => {
+  const brief = composeSiteAuditBrief(alpha, request({
+    decloak: { evidenceBytes: bytes(decloakFixture()), trustedConfig: decloakConfig() },
+    selections: [{ family: 'decloak.security_posture', code: 'l1.hsts-max-age' }],
+  }));
+  assert.equal(brief.readiness, 'ready');
+  assert.equal(brief.securityPosture.state, 'supplied');
+  assert.equal(brief.securityPosture.score, 81);
+  assert.equal(brief.securityPosture.grade, 'B');
+  assert.equal(brief.securityPosture.severityCounts.critical, 0);
+  assert.equal(brief.securityPosture.severityCounts.high, 0);
+  const hsts = brief.securityPosture.summaries.find((item) => item.checkId === 'l1.hsts-max-age');
+  assert.ok(hsts);
+  assert.equal(hsts.occurrenceCount, 2);
+  assert.equal(hsts.evidenceExcerpt, 'max-age=15552000');
+  const json = JSON.parse(serializeSiteAuditBriefJson(brief)) as {
+    securityPosture: { score: number; summaries: Array<{ checkId: string }> };
+  };
+  assert.equal(json.securityPosture.score, 81);
+  assert.equal(json.securityPosture.summaries.some((item) => item.checkId === 'l1.hsts-max-age'), true);
+  const html = renderSiteAuditBriefHtml(brief);
+  assert.equal(html.includes('Decloak Security Posture'), true);
+  assert.equal(html.includes('HSTS max-age is too short'), true);
+  assert.equal(html.toLowerCase().includes('<script'), false);
+});
+
+test('unavailable Decloak keeps null score and severity counts', () => {
+  const unavailable: DecloakAdapterConfig = {
+    ...decloakConfig(),
+    availability: { state: 'unavailable', reason: 'Synthetic Decloak export unavailable.' },
+  };
+  const brief = composeSiteAuditBrief(alpha, request({
+    decloak: { evidenceBytes: bytes(decloakFixture()), trustedConfig: unavailable },
+    selections: [{ family: 'wqt.siteone', code: 'redirects' }],
+  }));
+  assert.equal(brief.readiness, 'limited');
+  assert.equal(brief.securityPosture.state, 'unavailable');
+  assert.equal(brief.securityPosture.score, null);
+  assert.equal(brief.securityPosture.grade, null);
+  assert.equal(brief.securityPosture.findingCount, null);
+  assert.deepEqual(brief.securityPosture.severityCounts, {
+    critical: null, high: null, medium: null, low: null, info: null,
+  });
+  assert.equal(brief.facts.some((fact) => fact.family === 'decloak.security_posture'), false);
+  assert.throws(
+    () => composeSiteAuditBrief(alpha, request({
+      decloak: { evidenceBytes: bytes(decloakFixture()), trustedConfig: unavailable },
+      selections: [{ family: 'decloak.security_posture', code: 'score' }],
+    })),
+    expectCode('unavailable_selection'),
+  );
+});
+
+test('Decloak tenant, site, revision, and origin mismatches fail closed', () => {
+  assert.throws(
+    () => composeSiteAuditBrief(beta, request({
+      decloak: { evidenceBytes: bytes(decloakFixture()), trustedConfig: decloakConfig() },
+    })),
+    expectCode('scope_mismatch'),
+  );
+  assert.throws(
+    () => composeSiteAuditBrief(alpha, request({
+      decloak: {
+        evidenceBytes: bytes(decloakFixture()),
+        trustedConfig: decloakConfig(
+          { tenantId: 'tenant-alpha', siteId: 'site-beta', siteScopeRevisionId: 'synthetic-scope-alpha-r1' },
+        ),
+      },
+    })),
+    expectCode('scope_mismatch'),
+  );
+  assert.throws(
+    () => composeSiteAuditBrief(alpha, request({
+      decloak: {
+        evidenceBytes: bytes(decloakFixture()),
+        trustedConfig: decloakConfig(
+          { tenantId: 'tenant-alpha', siteId: 'site-alpha', siteScopeRevisionId: 'synthetic-scope-alpha-r2' },
+        ),
+      },
+    })),
+    expectCode('scope_mismatch'),
+  );
+  assert.throws(
+    () => composeSiteAuditBrief(alpha, request({
+      decloak: {
+        evidenceBytes: bytes(decloakFixture()),
+        trustedConfig: decloakConfig(undefined, 'example-site', 'https://other.example'),
+      },
+    })),
+    expectCode('target_mismatch'),
+  );
+});
+
+test('Decloak finding titles are escaped in internal HTML', () => {
+  const value = decloakFixture();
+  value.findings[0].title = '</td><script>alert(1)</script>';
+  value.findings[1].title = '</td><script>alert(1)</script>';
+  const brief = composeSiteAuditBrief(alpha, request({
+    decloak: { evidenceBytes: bytes(value), trustedConfig: decloakConfig() },
+    selections: [{ family: 'decloak.security_posture', code: 'l1.hsts-max-age' }],
+  }));
+  const html = renderSiteAuditBriefHtml(brief);
+  assert.equal(html.toLowerCase().includes('<script'), false);
+  assert.equal(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), true);
+});
+
+test('LDW dogfood-shaped site-003 brief can include synthetic Decloak posture', () => {
+  const scope = {
+    tenantId: 'tenant-ldw',
+    siteId: 'site-003',
+    siteScopeRevisionId: 'ldw-site-003-r1',
+  };
+  const target = 'https://lowcountrydigitalworks.com';
+  const context = createTestTenantContext('tenant-ldw');
+  const brief = composeSiteAuditBrief(context, {
+    version: 'site-audit-brief.v1',
+    scope,
+    target,
+    generatedAt: '2026-12-28T18:00:00.000Z',
+    wqt: {
+      normalizedBytes: bytes(wqtFixture('site-003', target)),
+      trustedConfig: wqtConfig(scope, 'site-003', target),
+    },
+    decloak: {
+      evidenceBytes: bytes(decloakFixture('site-003', target)),
+      trustedConfig: decloakConfig(scope, 'site-003', target),
+    },
+    selections: [{ family: 'decloak.security_posture', code: 'l1.hsts-max-age' }],
+  });
+  assert.equal(brief.scope.siteId, 'site-003');
+  assert.equal(brief.target, target);
+  assert.equal(brief.securityPosture.state, 'supplied');
+  const pack = assembleSiteAuditBriefPackage(brief, renderSiteAuditBriefHtml(brief));
+  const packaged = JSON.parse(pack.files[0]!.content) as {
+    scope: { siteId: string };
+    target: string;
+    securityPosture: { scanId: string; summaries: Array<{ checkId: string; evidenceExcerpt: string | null }> };
+  };
+  assert.equal(packaged.scope.siteId, 'site-003');
+  assert.equal(packaged.target, 'https://lowcountrydigitalworks.com');
+  assert.equal(packaged.securityPosture.scanId, 'synthetic-decloak-scan-001');
+  const hsts = packaged.securityPosture.summaries.find((item) => item.checkId === 'l1.hsts-max-age');
+  assert.equal(hsts?.evidenceExcerpt, 'max-age=15552000');
+  const manifest = JSON.parse(pack.manifestJson) as {
+    entries: Array<{ filename: string; sha256: string }>;
+  };
+  assert.equal(manifest.entries[0]?.filename, 'site-audit-brief.json');
+  assert.equal(manifest.entries[0]?.sha256, pack.files[0]?.sha256);
 });
 
 test('proxy, unknown fields, and empty source sets fail closed', () => {

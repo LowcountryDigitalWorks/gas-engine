@@ -2,6 +2,19 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { z } from 'zod';
 import {
+  adaptDecloakScanEvidence,
+  DECLOAK_ADAPTER_ID,
+  DECLOAK_MAPPING_VERSION,
+  DECLOAK_SOURCE_SCHEMA_ID,
+  DECLOAK_SOURCE_SCHEMA_VERSION,
+  MAX_DECLOAK_INPUT_BYTES,
+  NULL_DECLOAK_SEVERITY_COUNTS,
+  validateDecloakWindow,
+  type DecloakAdapterConfig,
+  type DecloakFindingSummary,
+  type DecloakSeverityCounts,
+} from '../adapters/decloak.js';
+import {
   adaptDomscanSidecarEvidence,
   DOMSCAN_ADAPTER_ID,
   DOMSCAN_MAPPING_VERSION,
@@ -27,9 +40,10 @@ import type { CollectionBatch, Scope } from '../persistence/repository.js';
 import { requireTenantContext, type TenantContext } from '../persistence/tenant-context.js';
 
 /**
- * Application-local Site Audit Brief over accepted WQT minor3 and DomScan
- * sidecar facts. This is not a canonical wire schema, scored health grade,
- * customer-delivery artifact, or new trusted source.
+ * Application-local Site Audit Brief over accepted WQT minor3, DomScan
+ * sidecar facts, and optional Decloak Security Posture evidence. This is not
+ * a canonical wire schema, scored health grade, customer-delivery artifact,
+ * or new trusted source.
  */
 export const SITE_AUDIT_BRIEF_VERSION = 'site-audit-brief.v1' as const;
 export const MAX_SITE_AUDIT_BRIEF_JSON_BYTES = 750_000;
@@ -41,8 +55,9 @@ const MAX_EXCERPT = 240;
 
 export const SITE_AUDIT_BRIEF_LIMITATIONS = Object.freeze([
   'LDW internal review only: not approved for customer delivery, automated action, or a technical health grade.',
-  'WQT SiteOne/Lighthouse values and DomScan classifications are source observations, not LDW severity, priority, ranking impact, or a combined score.',
+  'WQT SiteOne/Lighthouse values, DomScan classifications, and Decloak score/grade/finding counts are source observations, not LDW severity, priority, ranking impact, or a combined score.',
   'DomScan sourceNative.agentReadinessScore is integrity material only and is never promoted into a G.A.S. observation or brief score.',
+  'Decloak Security Posture is optional source evidence. Omitted or unavailable Decloak keeps null score, grade, and severity counts; hosted share links are never used.',
   'Missing, unavailable, not_supplied, not_detected, unknown, and not_applicable states are never coerced to numeric zero or a passed audit.',
   'Source timestamps are labeled by family and are not independently verified as one synchronized measurement window.',
   'Human-selected items are review choices, not automatic ranking, recommendation, or remediation.',
@@ -75,7 +90,8 @@ export type SiteAuditBriefFamily =
   | 'wqt.siteone'
   | 'wqt.lighthouse'
   | 'domscan.dns_security'
-  | 'domscan.agent_readiness';
+  | 'domscan.agent_readiness'
+  | 'decloak.security_posture';
 
 export type SiteAuditBriefSourceState =
   | 'supplied'
@@ -136,6 +152,24 @@ export interface SiteAuditBriefSource {
   readonly observationCount: number | null;
 }
 
+export interface SiteAuditBriefSecurityPosture {
+  readonly family: 'decloak.security_posture';
+  readonly state: SiteAuditBriefSourceState;
+  readonly limitation: string | null;
+  readonly scanId: string | null;
+  readonly score: number | null;
+  readonly grade: string | null;
+  readonly severityCounts: DecloakSeverityCounts;
+  readonly findingCount: number | null;
+  readonly findingsComplete: boolean | null;
+  readonly summaries: readonly DecloakFindingSummary[];
+  readonly provenance: Readonly<{
+    scanRef: string;
+    findingsRef: string;
+    collectionRef: string;
+  }> | null;
+}
+
 export interface SiteAuditBrief {
   readonly version: typeof SITE_AUDIT_BRIEF_VERSION;
   readonly id: string;
@@ -147,6 +181,7 @@ export interface SiteAuditBrief {
   readonly sources: readonly SiteAuditBriefSource[];
   readonly facts: readonly SiteAuditBriefFact[];
   readonly selected: readonly SiteAuditBriefFact[];
+  readonly securityPosture: SiteAuditBriefSecurityPosture;
   readonly missingness: readonly string[];
   readonly limitations: readonly string[];
   readonly humanReviewRequired: true;
@@ -178,6 +213,11 @@ interface DomscanSourceInput {
   readonly trustedConfig: DomscanAdapterConfig;
 }
 
+interface DecloakSourceInput {
+  readonly evidenceBytes: Uint8Array;
+  readonly trustedConfig: DecloakAdapterConfig;
+}
+
 export interface SiteAuditBriefRequest {
   readonly version: typeof SITE_AUDIT_BRIEF_VERSION;
   readonly scope: Scope;
@@ -186,6 +226,7 @@ export interface SiteAuditBriefRequest {
   readonly wqt?: WqtSourceInput;
   readonly domscanDns?: DomscanSourceInput;
   readonly domscanAgent?: DomscanSourceInput;
+  readonly decloak?: DecloakSourceInput;
   readonly selections?: readonly SiteAuditBriefSelection[];
 }
 
@@ -196,6 +237,7 @@ const familySchema = z.enum([
   'wqt.lighthouse',
   'domscan.dns_security',
   'domscan.agent_readiness',
+  'decloak.security_posture',
 ]);
 
 const selectionSchema = z.strictObject({
@@ -417,7 +459,7 @@ function notSuppliedSource(family: SiteAuditBriefFamily, providerId: string): Si
 function parseRequest(input: unknown): SiteAuditBriefRequest {
   assertPlainRecord(input, 'Site audit brief request');
   const allowed = new Set([
-    'version', 'scope', 'target', 'generatedAt', 'wqt', 'domscanDns', 'domscanAgent', 'selections',
+    'version', 'scope', 'target', 'generatedAt', 'wqt', 'domscanDns', 'domscanAgent', 'decloak', 'selections',
   ]);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) fail('invalid_input', 'Site audit brief request contains an unknown field.');
@@ -456,6 +498,7 @@ function parseRequest(input: unknown): SiteAuditBriefRequest {
     wqt?: WqtSourceInput;
     domscanDns?: DomscanSourceInput;
     domscanAgent?: DomscanSourceInput;
+    decloak?: DecloakSourceInput;
     selections: readonly SiteAuditBriefSelection[];
   } = {
     version: SITE_AUDIT_BRIEF_VERSION,
@@ -481,10 +524,25 @@ function parseRequest(input: unknown): SiteAuditBriefRequest {
   if (input.domscanAgent !== undefined) {
     request.domscanAgent = parseDomscanInput(input.domscanAgent, 'agent_readiness');
   }
-  if (request.wqt === undefined && request.domscanDns === undefined && request.domscanAgent === undefined) {
-    fail('not_ready', 'Site audit brief requires at least one accepted WQT or DomScan source.');
+  if (input.decloak !== undefined) {
+    request.decloak = parseDecloakInput(input.decloak);
+  }
+  if (request.wqt === undefined && request.domscanDns === undefined
+      && request.domscanAgent === undefined && request.decloak === undefined) {
+    fail('not_ready', 'Site audit brief requires at least one accepted WQT, DomScan, or Decloak source.');
   }
   return request;
+}
+
+function parseDecloakInput(value: unknown): DecloakSourceInput {
+  assertPlainRecord(value, 'Site audit brief Decloak input');
+  if (Object.keys(value).sort().join(',') !== 'evidenceBytes,trustedConfig') {
+    fail('invalid_input', 'Site audit brief Decloak input must contain exact bytes and trusted config.');
+  }
+  return {
+    evidenceBytes: copyBytes(value.evidenceBytes, MAX_DECLOAK_INPUT_BYTES, 'Decloak scan evidence'),
+    trustedConfig: cloneConfig(value.trustedConfig as DecloakAdapterConfig, 'Decloak trusted config'),
+  };
 }
 
 function parseDomscanInput(value: unknown, endpoint: DomscanEndpoint): DomscanSourceInput {
@@ -836,14 +894,204 @@ function selectFacts(
   });
 }
 
+function notSuppliedDecloakPosture(): SiteAuditBriefSecurityPosture {
+  return {
+    family: 'decloak.security_posture',
+    state: 'not_supplied',
+    limitation: 'Decloak security posture source was not supplied.',
+    scanId: null,
+    score: null,
+    grade: null,
+    severityCounts: NULL_DECLOAK_SEVERITY_COUNTS,
+    findingCount: null,
+    findingsComplete: null,
+    summaries: [],
+    provenance: null,
+  };
+}
+
+function unavailableDecloakPosture(
+  state: SiteAuditBriefSourceState,
+  limitation: string | null,
+): SiteAuditBriefSecurityPosture {
+  return {
+    family: 'decloak.security_posture',
+    state,
+    limitation,
+    scanId: null,
+    score: null,
+    grade: null,
+    severityCounts: NULL_DECLOAK_SEVERITY_COUNTS,
+    findingCount: null,
+    findingsComplete: null,
+    summaries: [],
+    provenance: null,
+  };
+}
+
+function collectDecloakFacts(
+  input: DecloakSourceInput,
+): {
+  source: SiteAuditBriefSource;
+  facts: SiteAuditBriefFact[];
+  missingness: string[];
+  posture: SiteAuditBriefSecurityPosture;
+} {
+  const adapted = validateDecloakWindow(adaptDecloakScanEvidence(input.evidenceBytes, input.trustedConfig));
+  const availability = input.trustedConfig.availability;
+  const supplied = availability.state === 'available';
+  const source: SiteAuditBriefSource = {
+    family: 'decloak.security_posture',
+    state: availabilityState(availability),
+    limitation: availabilityLimitation(availability),
+    providerId: 'decloak',
+    adapterId: DECLOAK_ADAPTER_ID,
+    adapterVersion: DECLOAK_MAPPING_VERSION,
+    sourceSchemaId: DECLOAK_SOURCE_SCHEMA_ID,
+    sourceSchemaVersion: DECLOAK_SOURCE_SCHEMA_VERSION,
+    methodId: 'ldw-decloak-security-posture',
+    inputSha256: adapted.inputSha256,
+    collectionId: adapted.provenance.collectionRef,
+    sourceSiteId: adapted.siteId,
+    sourceTarget: adapted.origin,
+    observedAt: adapted.completedAt,
+    sourceReportedAt: adapted.completedAt,
+    sourceVersion: null,
+    observationCount: supplied ? adapted.summaries.length : null,
+  };
+  const missingness: string[] = [];
+  if (!supplied) {
+    missingness.push(`decloak.security_posture is ${availability.state}; source observations are not verified.`);
+    return {
+      source,
+      facts: [],
+      missingness,
+      posture: unavailableDecloakPosture(availabilityState(availability), availabilityLimitation(availability)),
+    };
+  }
+
+  const facts: SiteAuditBriefFact[] = [];
+  const scoreValue = adapted.score === null
+    ? { state: 'unknown' as const, reason: 'Decloak source score is missing.' }
+    : { state: 'observed' as const, value: { type: 'number' as const, value: adapted.score } };
+  facts.push({
+    family: 'decloak.security_posture',
+    code: 'score',
+    sourceKey: 'score',
+    kind: 'source_score',
+    label: 'Decloak source security score',
+    sourceStatus: null,
+    sourceMode: null,
+    classification: null,
+    value: scoreValue,
+    sourceFacts: [],
+    evidence: {
+      collectionId: adapted.provenance.collectionRef,
+      sourceId: adapted.provenance.scanRef,
+      observationIds: [adapted.provenance.scanRef],
+    },
+  });
+  if (adapted.score === null) missingness.push('Decloak source score is unknown.');
+
+  const gradeValue = adapted.grade === null
+    ? { state: 'unknown' as const, reason: 'Decloak source grade is missing.' }
+    : { state: 'observed' as const, value: { type: 'text' as const, value: adapted.grade } };
+  facts.push({
+    family: 'decloak.security_posture',
+    code: 'grade',
+    sourceKey: 'grade',
+    kind: 'source_grade',
+    label: 'Decloak source security grade',
+    sourceStatus: null,
+    sourceMode: null,
+    classification: null,
+    value: gradeValue,
+    sourceFacts: [],
+    evidence: {
+      collectionId: adapted.provenance.collectionRef,
+      sourceId: adapted.provenance.scanRef,
+      observationIds: [adapted.provenance.scanRef],
+    },
+  });
+  if (adapted.grade === null) missingness.push('Decloak source grade is unknown.');
+
+  for (const severity of ['critical', 'high', 'medium', 'low', 'info'] as const) {
+    const count = adapted.severityCounts[severity];
+    facts.push({
+      family: 'decloak.security_posture',
+      code: `severity.${severity}`,
+      sourceKey: `severity.${severity}`,
+      kind: 'severity_count',
+      label: `Decloak source ${severity} finding count`,
+      sourceStatus: null,
+      sourceMode: null,
+      classification: null,
+      value: count === null
+        ? { state: 'unknown', reason: `Decloak source ${severity} finding count is missing.` }
+        : { state: 'observed', value: { type: 'number', value: count } },
+      sourceFacts: [],
+      evidence: {
+        collectionId: adapted.provenance.collectionRef,
+        sourceId: adapted.provenance.scanRef,
+        observationIds: [adapted.provenance.scanRef],
+      },
+    });
+    if (count === null) missingness.push(`Decloak source ${severity} finding count is unknown.`);
+  }
+
+  for (const summary of adapted.summaries) {
+    facts.push({
+      family: 'decloak.security_posture',
+      code: summary.checkId,
+      sourceKey: summary.checkId,
+      kind: 'finding_summary',
+      label: summary.title,
+      sourceStatus: summary.severity,
+      sourceMode: summary.category,
+      classification: null,
+      value: { state: 'observed', value: { type: 'number', value: summary.occurrenceCount } },
+      sourceFacts: [],
+      evidence: {
+        collectionId: adapted.provenance.collectionRef,
+        sourceId: summary.provenanceRef,
+        observationIds: [...summary.findingIds],
+      },
+    });
+  }
+  if (!adapted.findingsComplete) {
+    missingness.push('Decloak findings page is incomplete; missing occurrence rows are not invented.');
+  }
+
+  return {
+    source,
+    facts,
+    missingness,
+    posture: {
+      family: 'decloak.security_posture',
+      state: 'supplied',
+      limitation: null,
+      scanId: adapted.scanId,
+      score: adapted.score,
+      grade: adapted.grade,
+      severityCounts: adapted.severityCounts,
+      findingCount: adapted.findingCount,
+      findingsComplete: adapted.findingsComplete,
+      summaries: adapted.summaries,
+      provenance: adapted.provenance,
+    },
+  };
+}
+
 function readinessOf(sources: readonly SiteAuditBriefSource[]): SiteAuditBriefReadiness {
-  const supplied = sources.filter((source) => source.state === 'supplied');
+  const considered = sources.filter((source) =>
+    !(source.family === 'decloak.security_posture' && source.state === 'not_supplied'));
+  const supplied = considered.filter((source) => source.state === 'supplied');
   if (supplied.length === 0) return 'not_ready';
-  if (sources.some((source) => source.state !== 'supplied')) return 'limited';
+  if (considered.some((source) => source.state !== 'supplied')) return 'limited';
   return 'ready';
 }
 
-/** Compose a deterministic internal Site Audit Brief from accepted WQT and DomScan facts. */
+/** Compose a deterministic internal Site Audit Brief from accepted WQT, DomScan, and optional Decloak facts. */
 export function composeSiteAuditBrief(
   context: TenantContext,
   requestInput: unknown,
@@ -857,6 +1105,7 @@ export function composeSiteAuditBrief(
   const sources: SiteAuditBriefSource[] = [];
   const facts: SiteAuditBriefFact[] = [];
   const missingness: string[] = [];
+  let securityPosture = notSuppliedDecloakPosture();
 
   if (request.wqt === undefined) {
     sources.push(notSuppliedSource('wqt.siteone', 'siteone'));
@@ -927,6 +1176,24 @@ export function composeSiteAuditBrief(
     missingness.push(...collected.missingness);
   }
 
+  if (request.decloak === undefined) {
+    sources.push(notSuppliedSource('decloak.security_posture', 'decloak'));
+    missingness.push('Decloak security posture source was not supplied.');
+  } else {
+    bindScope(
+      request,
+      tenantId,
+      request.decloak.trustedConfig.scope,
+      request.decloak.trustedConfig.expectedOrigin,
+      'Decloak trusted configuration',
+    );
+    const collected = collectDecloakFacts(request.decloak);
+    sources.push(collected.source);
+    facts.push(...collected.facts);
+    missingness.push(...collected.missingness);
+    securityPosture = collected.posture;
+  }
+
   if (facts.length > MAX_SITE_AUDIT_BRIEF_FACTS) {
     fail('bound_exceeded', 'Site audit brief exceeds the fact bound.');
   }
@@ -947,6 +1214,7 @@ export function composeSiteAuditBrief(
     sources,
     facts,
     selected,
+    securityPosture,
     missingness,
     limitations: [...SITE_AUDIT_BRIEF_LIMITATIONS],
     humanReviewRequired: true as const,
