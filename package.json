@@ -15,7 +15,7 @@
     "schemas:generate": "node dist/scripts/schemas.js",
     "schemas:check": "node dist/scripts/schemas.js --check",
     "preview:operator": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/operator-preview.js",
-    "check": "npm run typecheck && npm run build && npm test && npm run schemas:check && npm run preview:operator && npm run preview:discovery && npm run preview:ai-visibility && npm run preview:service-brief && npm run preview:decision-cycle && npm run preview:workspace && npm run preview:service-run && npm run preview:portfolio && npm run preview:portability && npm run preview:operator-assist",
+    "check": "npm run typecheck && npm run build && npm test && npm run schemas:check && npm run preview:operator && npm run preview:discovery && npm run preview:ai-visibility && npm run preview:service-brief && npm run preview:decision-cycle && npm run preview:workspace && npm run preview:service-run && npm run preview:portfolio && npm run preview:portability && npm run preview:operator-assist && npm run preview:site-audit-brief",
     "preview:discovery": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/discovery-diagnostics-preview.js",
     "preview:ai-visibility": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/ai-visibility-preview.js",
     "preview:service-brief": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/service-brief-preview.js",
@@ -24,7 +24,8 @@
     "preview:service-run": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/service-run-preview.js",
     "preview:portfolio": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/portfolio-operations-preview.js",
     "preview:portability": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/runtime-portability-preview.js",
-    "preview:operator-assist": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/operator-assist-preview.js"
+    "preview:operator-assist": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/operator-assist-preview.js",
+    "preview:site-audit-brief": "node --permission --allow-fs-read=. --allow-fs-write=local-artifacts --allow-fs-write=\"local-artifacts/*\" --import ./dist/tests/no-network.js dist/scripts/site-audit-brief-preview.js"
   },
   "dependencies": {
     "zod": "4.6.7",
