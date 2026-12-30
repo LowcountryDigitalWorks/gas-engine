@@ -1,0 +1,221 @@
+{
+  "schema_version": "ldw.site-audit-brief-diff-conformance.v1",
+  "generated_date": "2026-12-30",
+  "notes": "Abstract contract-level synthetic fixtures using example.test origins. Map keys to exact composeSiteAuditBrief exports when integrating with unit tests.",
+  "cases": [
+    {
+      "id": "DIFF-OK-001",
+      "description": "Identical snapshots yield ok with zero delta",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001", "DOM-004"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["DOM-004", "WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "ok",
+        "added_ids": [],
+        "removed_ids": [],
+        "unchanged_count": 2,
+        "score_delta": 0
+      }
+    },
+    {
+      "id": "DIFF-OK-002",
+      "description": "Resolved finding yields score improvement",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 74,
+        "finding_ids": ["WQT-001", "WQT-002"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "ok",
+        "added_ids": [],
+        "removed_ids": ["WQT-002"],
+        "unchanged_count": 1,
+        "score_delta": 8
+      }
+    },
+    {
+      "id": "DIFF-OK-003",
+      "description": "New finding yields score regression",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 88,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": true,
+        "decloak_finding_ids": ["SEC-001"]
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001", "DOM-014"],
+        "decloak_present": true,
+        "decloak_finding_ids": ["SEC-001"]
+      },
+      "expect": {
+        "status": "ok",
+        "added_ids": ["DOM-014"],
+        "removed_ids": [],
+        "unchanged_count": 1,
+        "score_delta": -6
+      }
+    },
+    {
+      "id": "DIFF-UNAVAIL-001",
+      "description": "Missing baseline fails closed to unavailable",
+      "baseline": null,
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "unavailable",
+        "reason": "missing_baseline"
+      }
+    },
+    {
+      "id": "DIFF-UNAVAIL-002",
+      "description": "Missing current snapshot fails closed to unavailable",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "current": null,
+      "expect": {
+        "status": "unavailable",
+        "reason": "missing_current"
+      }
+    },
+    {
+      "id": "DIFF-NC-001",
+      "description": "Schema version mismatch fails closed to not_comparable",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 80,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v2",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 85,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "not_comparable",
+        "reason": "schema_version_mismatch"
+      }
+    },
+    {
+      "id": "DIFF-NC-002",
+      "description": "Collection method mismatch fails closed to not_comparable",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 80,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "synthetic-only",
+        "score": 80,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "not_comparable",
+        "reason": "collection_method_mismatch"
+      }
+    },
+    {
+      "id": "DIFF-NC-003",
+      "description": "Origin mismatch fails closed to not_comparable",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 80,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-b.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 80,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "expect": {
+        "status": "not_comparable",
+        "reason": "origin_mismatch"
+      }
+    },
+    {
+      "id": "DIFF-NC-004",
+      "description": "One-sided optional decloak section fails closed to not_comparable for decloak slice",
+      "baseline": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": false
+      },
+      "current": {
+        "schema_version": "v1",
+        "origin": "https://site-a.example.test",
+        "collection_method": "wqt+domscan",
+        "score": 82,
+        "finding_ids": ["WQT-001"],
+        "decloak_present": true,
+        "decloak_finding_ids": ["SEC-002"]
+      },
+      "expect": {
+        "status": "not_comparable",
+        "reason": "decloak_presence_mismatch"
+      }
+    }
+  ]
+}
