@@ -1,0 +1,23 @@
+{
+  "schema_version": "ldw.site-audit-brief-diff-expectations.v1",
+  "allowed_statuses": ["ok", "unavailable", "not_comparable"],
+  "invariants": [
+    "added_ids and removed_ids must be sorted deterministically in ascending lexicographic order.",
+    "Input finding_ids order must not affect diff output.",
+    "Missing baseline or current snapshot must return unavailable (never coerce to empty snapshot).",
+    "Schema version, collection method, or origin mismatch must return not_comparable.",
+    "One-sided optional decloak presence must not be interpreted as zero findings on the absent side.",
+    "score_delta equals current.score - baseline.score only when status is ok."
+  ],
+  "required_case_coverage": [
+    "DIFF-OK-001",
+    "DIFF-OK-002",
+    "DIFF-OK-003",
+    "DIFF-UNAVAIL-001",
+    "DIFF-UNAVAIL-002",
+    "DIFF-NC-001",
+    "DIFF-NC-002",
+    "DIFF-NC-003",
+    "DIFF-NC-004"
+  ]
+}
